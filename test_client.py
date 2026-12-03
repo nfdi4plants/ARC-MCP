@@ -89,5 +89,16 @@ asyncio.run(main())
 from arctrl import ARC as Arc
 arc = Arc.load(str(Path(ARC_ROOT) / ARC))
 check(list(arc.RegisteredStudyIdentifiers) == ["plant-growth"], "study is registered in the investigation")
+check(arc.Title == "Drought stress in Arabidopsis", "investigation title reads back after shared-string conversion")
+
+# The .NET readers behind arc-validate (FsSpreadsheet.NET < 7) read inline-string cells as
+# empty, so every ISA file must store its text as shared strings, like Excel and ARCitect.
+import zipfile
+for xlsx in sorted(Path(ARC_ROOT, ARC).rglob("isa.*.xlsx")):
+    with zipfile.ZipFile(xlsx) as z:
+        sheets = [z.read(n) for n in z.namelist() if n.startswith("xl/worksheets/sheet")]
+        name = xlsx.relative_to(ARC_ROOT)
+        check(not any(b't="inlineStr"' in s for s in sheets), f"{name} has no inline-string cells")
+        check("xl/sharedStrings.xml" in z.namelist(), f"{name} has a shared-strings table")
 print(f"\n{len(failures)} failure(s)" if failures else "\nAll checks passed.")
 sys.exit(1 if failures else 0)

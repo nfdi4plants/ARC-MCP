@@ -15,6 +15,7 @@ Email: m.abouzid@fz-juelich.de
 from __future__ import annotations
 
 import functools
+import io
 import json
 import os
 import shutil
@@ -22,6 +23,8 @@ import subprocess
 import threading
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Literal
 
@@ -75,6 +78,110 @@ def _load(name: str) -> tuple[ARC, Path]:
 def _save(arc: ARC, path: Path) -> None:
     # Update (not Write) overwrites the files of an ARC that already exists on disk.
     arc.Update(str(path))
+    _use_shared_strings(path)
+
+
+# ARCtrl's Python build saves through openpyxl 3.1, which stores every text cell as an inline
+# string (t="inlineStr"). The .NET readers used by arc-validate and its packages (e.g. invenio,
+# via FsSpreadsheet.NET < 7) read such cells as empty, so the ARC fails validation. Excel and
+# ARCitect use a shared-strings table instead, so the ISA files are converted to that after
+# every save.
+_SML = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+_SST_PART = "xl/sharedStrings.xml"
+_SST_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings"
+_SST_CT = "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"
+_PKG_REL = "http://schemas.openxmlformats.org/package/2006/relationships"
+_PKG_CT = "http://schemas.openxmlformats.org/package/2006/content-types"
+_XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
+
+
+def _isa_files(path: Path) -> list[Path]:
+    """The ISA spreadsheets ARCtrl writes; data files the user keeps in the ARC are not touched."""
+    return [path / "isa.investigation.xlsx", *path.glob("*/*/isa.*.xlsx")]
+
+
+def _use_shared_strings(path: Path) -> None:
+    for xlsx in _isa_files(path):
+        if xlsx.is_file():
+            _xlsx_to_shared_strings(xlsx)
+
+
+def _parse_xml(data: bytes) -> ET.Element:
+    # Register the document's own prefixes, so that writing it back keeps them (r:id etc.).
+    for _, (prefix, uri) in ET.iterparse(io.BytesIO(data), events=("start-ns",)):
+        ET.register_namespace(prefix, uri)
+    return ET.fromstring(data)
+
+
+def _xml_bytes(root: ET.Element) -> bytes:
+    return ET.tostring(root, encoding="UTF-8", xml_declaration=True)
+
+
+def _xlsx_to_shared_strings(xlsx: Path) -> None:
+    """Rewrite the inline-string cells of one .xlsx as shared strings. No-op if it has none."""
+    with zipfile.ZipFile(xlsx) as z:
+        infos = z.infolist()
+        parts = {i.filename: z.read(i) for i in infos}
+
+    if _SST_PART in parts:
+        sst = _parse_xml(parts[_SST_PART])
+    else:
+        sst = ET.Element(f"{{{_SML}}}sst")
+    index = {}  # plain text -> position in sst, for strings this conversion adds
+    count = 0
+    changed = {}
+    for name, data in parts.items():
+        if not (name.startswith("xl/worksheets/") and name.endswith(".xml")) or b'"inlineStr"' not in data:
+            continue
+        sheet = _parse_xml(data)
+        for cell in sheet.iter(f"{{{_SML}}}c"):
+            if cell.get("t") != "inlineStr":
+                continue
+            inline = cell.find(f"{{{_SML}}}is")
+            text = "" if inline is None else "".join(t.text or "" for t in inline.iter(f"{{{_SML}}}t"))
+            if text not in index:
+                index[text] = len(sst)
+                si = ET.SubElement(sst, f"{{{_SML}}}si")
+                t = ET.SubElement(si, f"{{{_SML}}}t")
+                t.text = text
+                t.set(_XML_SPACE, "preserve")
+            if inline is not None:
+                cell.remove(inline)
+            cell.set("t", "s")
+            ET.SubElement(cell, f"{{{_SML}}}v").text = str(index[text])
+            count += 1
+        changed[name] = _xml_bytes(sheet)
+    if not changed:
+        return
+
+    sst.set("uniqueCount", str(len(sst)))
+    sst.set("count", str(int(sst.get("count", "0")) + count))
+    changed[_SST_PART] = _xml_bytes(sst)
+
+    if _SST_PART not in parts:
+        types = _parse_xml(parts["[Content_Types].xml"])
+        ET.SubElement(types, f"{{{_PKG_CT}}}Override", PartName="/" + _SST_PART, ContentType=_SST_CT)
+        changed["[Content_Types].xml"] = _xml_bytes(types)
+
+        rels_name = "xl/_rels/workbook.xml.rels"
+        rels = _parse_xml(parts[rels_name])
+        if not any(r.get("Type") == _SST_REL for r in rels):
+            ids = {r.get("Id") for r in rels}
+            rid = next(f"rId{n}" for n in range(1, len(ids) + 2) if f"rId{n}" not in ids)
+            ET.SubElement(rels, f"{{{_PKG_REL}}}Relationship", Type=_SST_REL, Target="sharedStrings.xml", Id=rid)
+        changed[rels_name] = _xml_bytes(rels)
+
+    # Write next to the original, then swap, so a crash never leaves a half-written file.
+    tmp = xlsx.with_name(xlsx.name + ".tmp")
+    try:
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            for info in infos:
+                z.writestr(info, changed.pop(info.filename, parts[info.filename]))
+            for name, data in changed.items():  # new parts: the shared-strings table
+                z.writestr(name, data)
+        os.replace(tmp, xlsx)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 # Tools run in worker threads (see _tool), so parallel tool calls really run in parallel.
@@ -228,6 +335,7 @@ def create_arc(name: str, title: str, description: str = "") -> str:
         raise ValueError(f"{path} already exists.")
     arc = ARC(name, title=title, description=description or None)
     arc.Write(str(path))
+    _use_shared_strings(path)
     if shutil.which("git"):
         subprocess.run(["git", "init", "-q"], cwd=path, check=False)
     return f"Created ARC at {path}"
