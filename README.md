@@ -3,9 +3,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nfdi4plants/ARC-MCP/tags"><img alt="Latest tag" src="https://shieldcn.dev/github/tag/nfdi4plants/ARC-MCP.svg?theme=emerald" /></a>
+  <a href="https://github.com/nfdi4plants/ARC-MCP/tags"><img alt="Latest tag" src="https://shieldcn.dev/github/tag/nfdi4plants/ARC-MCP.svg?theme=rose" /></a>
   <a href="LICENSE"><img alt="License" src="https://shieldcn.dev/github/license/nfdi4plants/ARC-MCP.svg?theme=emerald" /></a>
-  <a href="https://github.com/nfdi4plants/ARC-MCP/commits"><img alt="Last commit" src="https://shieldcn.dev/github/last-commit/nfdi4plants/ARC-MCP.svg?theme=emerald" /></a>
   <a href="https://www.python.org/"><img alt="Python 3.12+" src="https://shieldcn.dev/badge/python-3.12%2B-3776AB.svg?logo=python" /></a>
   <a href="https://modelcontextprotocol.io/"><img alt="MCP stdio" src="https://shieldcn.dev/badge/MCP-stdio-black.svg?logo=modelcontextprotocol" /></a>
 </p>
